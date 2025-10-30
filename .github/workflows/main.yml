@@ -1,0 +1,60 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Enable Remote Desktop
+        run: |
+          Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+          netsh advfirewall firewall set rule group="remote desktop" new enable=Yes
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+          Write-Host "RDP Enabled and Firewall Updated"
+
+      - name: Create RDP User
+        run: |
+          $Password = [guid]::NewGuid().ToString("N").Substring(0,10) + "!"
+          $SecurePassword = ConvertTo-SecureString $Password -AsPlainText -Force
+          net user RDP $Password /add
+          net localgroup Administrators RDP /add
+          net localgroup "Remote Desktop Users" RDP /add
+          echo "USERNAME=RDP" >> $env:GITHUB_ENV
+          echo "PASSWORD=$Password" >> $env:GITHUB_ENV
+          Write-Host "User RDP created with password $Password"
+
+      - name: Install Tailscale
+        run: |
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+          $file = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $url -OutFile $file
+          Start-Process -FilePath "msiexec.exe" -ArgumentList "/i", $file, "/quiet", "/norestart" -Wait
+          Remove-Item $file -Force
+          Write-Host "Tailscale installed successfully"
+
+      - name: Connect to Tailscale
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=github-rdp
+          $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4 | Select-String "100."
+          if (-not $tsIP) { Write-Error "No Tailscale IP found"; exit 1 }
+          echo "TS_IP=$($tsIP.Line)" >> $env:GITHUB_ENV
+          Write-Host "Connected with IP $($tsIP.Line)"
+
+      - name: Display Connection Info
+        run: |
+          Write-Host "==============================="
+          Write-Host "Tailscale IP: $env:TS_IP"
+          Write-Host "Username: $env:USERNAME"
+          Write-Host "Password: $env:PASSWORD"
+          Write-Host "==============================="
+
+      - name: Keep Alive
+        run: |
+          while ($true) {
+            Write-Host "[$(Get-Date)] RDP Active..."
+            Start-Sleep -Seconds 120
+          }
